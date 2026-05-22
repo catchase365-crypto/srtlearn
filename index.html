@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🎬 影音双向同步高精微调听说系统 (瀑布流上下分屏版)</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.8/hls.min.js"></script>
+    <style>
+        :root {
+            --app-bg: #000000;
+            --app-text: #777777;
+            --app-border: #113311;
+            --app-accent: #00ff41;
+            --sub-text-color: #ffffff;
+            --panel-bg: #050505;
+        }
+
+        * { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+
+        body {
+            font-family: 'PingFang SC', 'Microsoft YaHei', -apple-system, sans-serif;
+            background: var(--app-bg); color: var(--app-text);
+            margin: 0; padding: 0; display: flex; flex-direction: column;
+            height: 100vh; height: 100dvh; overflow: hidden;
+        }
+
+        /* 顶部精密控制台 */
+        .control-panel {
+            background: var(--panel-bg); padding: 10px 16px;
+            display: flex; flex-wrap: wrap; gap: 12px; align-items: center; flex-shrink: 0;
+            border-bottom: 1px solid var(--app-border); z-index: 10;
+            transition: opacity 0.3s;
+        }
+        :fullscreen .control-panel { display: none; }
+
+        .file-btn {
+            background: #000; color: var(--app-accent); border: 1px solid var(--app-border);
+            padding: 6px 14px; border-radius: 20px; cursor: pointer; font-size: 12px;
+            font-weight: 600; position: relative; overflow: hidden; display: inline-block;
+        }
+        .file-btn input[type=file] { position: absolute; left: 0; top: 0; opacity: 0; cursor: pointer; height: 100%; width: 100%; }
+        .file-btn:hover { border-color: var(--app-accent); }
+
+        .url-input-container {
+            display: flex; align-items: center; gap: 6px;
+            background: #000; border: 1px solid var(--app-border);
+            padding: 2px 4px 2px 12px; border-radius: 20px;
+        }
+        .url-input-container input {
+            background: transparent; border: none; color: #fff; outline: none;
+            font-size: 12px; width: 240px; font-family: monospace;
+        }
+        .url-input-container button {
+            background: rgba(0, 255, 65, 0.1); border: 1px solid var(--app-border);
+            color: var(--app-accent); padding: 4px 12px; border-radius: 16px;
+            font-size: 11px; cursor: pointer; font-weight: bold;
+        }
+
+        .sync-controller {
+            display: flex; align-items: center; gap: 4px;
+            background: #000; border: 1px solid var(--app-border);
+            padding: 2px 6px; border-radius: 20px;
+        }
+        .sync-btn { background: transparent; border: none; color: var(--app-text); padding: 4px 8px; font-size: 11px; cursor: pointer; }
+        .sync-btn:hover { color: var(--app-accent); }
+        .offset-value { font-size: 11px; color: var(--app-accent); font-family: monospace; min-width: 65px; text-align: center; }
+
+        /* 主体上下分屏架构 */
+        .workspace { display: flex; flex-direction: column; flex-grow: 1; overflow: hidden; width: 100%; position: relative; }
+
+        /* 上半部分：视频主舱 */
+        .video-container {
+            flex: 0 0 45%; /* 初始高度占比，可由下方拖拽条任意修改 */
+            background: #000; display: flex; justify-content: center;
+            align-items: center; position: relative; overflow: hidden; width: 100%;
+        }
+        /* 核心锁死：完美自适应 16:9 或 21:9 画面，绝不拉伸变形 */
+        video { width: 100%; height: 100%; outline: none; object-fit: contain; }
+
+        /* 🌟 核心要求：左上角隐藏式高端全屏悬浮按钮 */
+        .stealth-fullscreen-btn {
+            position: absolute; top: 12px; left: 12px; z-index: 50;
+            background: rgba(0, 0, 0, 0.6); color: var(--app-accent);
+            border: 1px solid rgba(0, 255, 65, 0.3); padding: 6px 12px;
+            border-radius: 4px; font-size: 11px; font-weight: bold; cursor: pointer;
+            backdrop-filter: blur(5px); transition: all 0.2s ease;
+            opacity: 0.08; /* 默认极度隐藏，不打扰看片 */
+        }
+        .video-container:hover .stealth-fullscreen-btn, .stealth-fullscreen-btn:hover {
+            opacity: 1; box-shadow: 0 0 10px var(--app-accent); border-color: var(--app-accent);
+        }
+
+        /* 🌟 核心要求：上下物理弹力分界拖拽线条 */
+        .resizer-horizontal-bar {
+            height: 7px; cursor: row-resize; background: #113311;
+            transition: background 0.15s; flex-shrink: 0; z-index: 100; position: relative;
+        }
+        .resizer-horizontal-bar:hover, .resizer-horizontal-bar.dragging {
+            background: var(--app-accent); box-shadow: 0 0 12px var(--app-accent);
+        }
+        /* 扩大触摸区，防止手指点不准 */
+        .resizer-horizontal-bar::after { content: ''; position: absolute; top: -5px; left: 0; width: 100%; height: 16px; }
+
+        /* 下半部分：多轨沉浸式字幕流 */
+        .subtitle-stream {
+            flex: 0 0 55%; overflow-y: auto; padding: 16px 20px 80px 20px;
+            scroll-behavior: smooth; background: #020202; width: 100%;
+        }
+
+        .subtitle-stream.has-focus .sub-row:not(.active-focus) { opacity: 0.15; filter: blur(0.4px); }
+
+        .sub-row {
+            padding: 12px 16px; margin-bottom: 8px; border-radius: 8px;
+            background: rgba(255,255,255,0.01); border: 1px solid transparent;
+            transition: all 0.25s ease; cursor: pointer; display: flex; flex-direction: column;
+        }
+        .sub-row:hover { background: rgba(255,255,255,0.02); }
+
+        .sub-meta { font-size: 9px; color: #333; font-family: monospace; margin-bottom: 4px; }
+
+        /* 字幕文本：中英混排完美兼容 */
+        .sub-text-content {
+            font-size: var(--sub-font-size, 18px); font-weight: 500; line-height: 1.5; color: var(--sub-text-color);
+            word-break: break-word; text-align: center;
+        }
+
+        /* 英文单词原子：无缝支持各类欧路词典划词与直接跳转点击 */
+        .word-item {
+            display: inline-block; padding: 0 2px; border-radius: 3px; color: #ffffff;
+            font-weight: 600; cursor: pointer; transition: background 0.1s;
+        }
+        .word-item:hover { background: rgba(0,255,65,0.25); color: var(--app-accent); }
+
+        /* 舞台同步聚焦高亮 */
+        .active-focus {
+            background-color: rgba(0, 255, 65, 0.03) !important;
+            border-color: rgba(0, 255, 65, 0.2) !important;
+            box-shadow: 0 0 15px rgba(0,255,65,0.08); opacity: 1 !important;
+        }
+        .active-focus .sub-text-content { color: var(--app-accent) !important; }
+        .active-focus .word-item { color: var(--app-accent) !important; }
+
+        .empty-hint { text-align: center; margin-top: 60px; color: #333; font-size: 13px; line-height: 2; }
+    </style>
+</head>
+<body>
+
+<div class="control-panel">
+    <div class="file-btn" style="border-color: var(--app-border); color: #666;">🎬 载入本地电影
+        <input type="file" id="videoFile" accept="video/*">
+    </div>
+    
+    <div class="url-input-container">
+        <input type="text" id="videoUrlInput" placeholder="粘贴流媒体链接 (支持 m3u8 或网络直链)">
+        <button onclick="handleUrlLoad()">载入电影链接</button>
+    </div>
+
+    <div class="file-btn">📂 载入配对 SRT 字幕
+        <input type="file" id="srtFile" accept=".srt">
+    </div>
+
+    <div class="sync-controller">
+        <button class="sync-btn" onclick="adjustSubtitleOffset(-0.5)">⏪</button>
+        <button class="sync-btn" onclick="adjustSubtitleOffset(-0.1)">-0.1s</button>
+        <span class="offset-value" id="offsetDisplay">0.0s</span>
+        <button class="sync-btn" onclick="adjustSubtitleOffset(0.1)">+0.1s</button>
+        <button class="sync-btn" onclick="adjustSubtitleOffset(0.5)">⏩</button>
+        <span style="margin:0 5px">|</span>
+        <button class="sync-btn" onclick="changeFontSize(-2)">A-</button>
+        <button class="sync-btn" onclick="changeFontSize(2)">A+</button>
+        <span style="margin:0 5px">|</span>
+        <button class="sync-btn" onclick="toggleControls()">📺 UI</button>
+    </div>
+
+    <div style="font-size: 11px; color: #444; margin-left: auto; font-weight: bold;" id="statusInfo">等待媒体载入...</div>
+</div>
+
+<div class="workspace">
+    <div class="video-container" id="videoContainer">
+        <button class="stealth-fullscreen-btn" onclick="toggleVideoFullscreen()">全屏</button>
+        <video id="mainVideo" preload="auto"></video>
+    </div>
+    
+    <div class="resizer-horizontal-bar" id="dragResizer"></div>
+    
+    <div class="subtitle-stream" id="streamContainer">
+        <div class="empty-hint">
+            🛸 <b>影音双向瀑布流高精听说同步系统</b><br>
+            1. 中间<b>绿色分界线</b>支持鼠标/手指直接<b>上下拉动</b>，自由适配 16:9 / 21:9 电影画幅。<br>
+            2. 鼠标悬停到视频左上角，可唤出<b>隐藏式单独全屏按钮</b>。<br>
+            3. 字幕引擎已全面重构，完美兼容任何混排格式。点击单字拉起欧路，点击空处画面换跳。
+        </div>
+    </div>
+</div>
+
+<script>
+let subtitleData = [];
+let isUserClickSeeking = false;
+let clickSeekTimer = null;
+let subtitleOffset = 0.0; 
+let hlsInstance = null;
+
+// IndexedDB Helper
+const DB_NAME = 'SyncPlayerDB';
+const STORE_NAME = 'settings';
+function getDB() {
+    return new Promise((resolve) => {
+        const request = indexedDB.open(DB_NAME, 1);
+        request.onupgradeneeded = e => e.target.result.createObjectStore(STORE_NAME);
+        request.onsuccess = e => resolve(e.target.result);
+    });
+}
+async function saveData(key, val) { const db = await getDB(); const tx = db.transaction(STORE_NAME, 'readwrite'); tx.objectStore(STORE_NAME).put(val, key); }
+async function loadData(key) { const db = await getDB(); return new Promise(r => { const req = db.transaction(STORE_NAME).objectStore(STORE_NAME).get(key); req.onsuccess = () => r(req.result); }); }
+
+const video = document.getElementById('mainVideo');
+const stream = document.getElementById('streamContainer');
+
+// ==================== 🛠️ 功能一：视频显示控制 ====================
+function toggleControls() {
+    video.controls = !video.controls;
+    document.getElementById('statusInfo').innerText = `视频控件: ${video.controls ? '开启' : '关闭'}`;
+}
+
+function toggleVideoFullscreen() {
+    const container = document.body;
+    const requestMethod = container.requestFullscreen || container.webkitRequestFullscreen || container.mozRequestFullScreen || container.msRequestFullscreen;
+    const exitMethod = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+    
+    if (!document.fullscreenElement && !document.webkitFullscreenElement && !document.mozFullScreenElement && !document.msFullscreenElement) {
+        if (requestMethod) requestMethod.call(container);
+    } else {
+        if (exitMethod) exitMethod.call(document);
+    }
+}
+
+// ==================== 🛠️ 功能二：上下分界线流式拖拽系统 ====================
+(function initVerticalResizable() {
+    const resizer = document.getElementById('dragResizer');
+    const topSide = document.getElementById('videoContainer');
+    const bottomSide = document.getElementById('streamContainer');
+    const workspace = document.querySelector('.workspace');
+    let isDragging = false;
+
+    resizer.addEventListener('mousedown', startDrag);
+    resizer.addEventListener('touchstart', startDrag);
+
+    function startDrag(e) {
+        isDragging = true;
+        resizer.classList.add('dragging');
+        document.body.style.cursor = 'row-resize';
+        video.style.pointerEvents = 'none'; // 锁死视频指针，防止拖拽产生卡顿
+        e.preventDefault();
+    }
+
+    document.addEventListener('mousemove', onDrag);
+    document.addEventListener('touchmove', onDrag);
+
+    function onDrag(e) {
+        if (!isDragging) return;
+        const containerHeight = workspace.clientHeight;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        const workspaceRect = workspace.getBoundingClientRect();
+        
+        // 计算绝对相对高度百分比
+        let topPercent = ((clientY - workspaceRect.top) / containerHeight) * 100;
+        
+        // 安全边界弹性保护
+        if (topPercent < 15) topPercent = 15;
+        if (topPercent > 85) topPercent = 85;
+        
+        topSide.style.flexBasis = `${topPercent}%`;
+        bottomSide.style.flexBasis = `${100 - topPercent}%`;
+    }
+
+    document.addEventListener('mouseup', endDrag);
+    document.addEventListener('touchend', endDrag);
+
+// 键盘控制逻辑：空格播放，方向键切换字幕
+document.addEventListener('keydown', (e) => {
+    if (['Space', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+        e.preventDefault();
+    }
+    
+    if (e.code === 'Space') {
+        video.paused ? video.play() : video.pause();
+    } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        const active = stream.querySelector('.active-focus');
+        let idx = active ? parseInt(active.getAttribute('data-idx')) : -1;
+        
+        if (e.code === 'ArrowLeft') idx = Math.max(0, idx - 1);
+        else idx = Math.min(subtitleData.length - 1, idx + 1);
+        
+        const targetSub = subtitleData[idx];
+        if (targetSub) {
+            isUserClickSeeking = true;
+            video.currentTime = targetSub.start + subtitleOffset + 0.05;
+            highlightActiveRow(idx, true);
+            clearTimeout(clickSeekTimer);
+            clickSeekTimer = setTimeout(() => { isUserClickSeeking = false; }, 400);
+        }
+    }
+});
+
+    function endDrag() {
+        if (isDragging) {
+            isDragging = false;
+            resizer.classList.remove('dragging');
+            document.body.style.cursor = '';
+            video.style.pointerEvents = 'auto';
+        }
+    }
+})();
+
+// ==================== 🛠️ 功能三：网络流媒体加载 ====================
+function handleUrlLoad() {
+    const url = document.getElementById('videoUrlInput').value.trim();
+    if (!url) return alert("请输入有效的链接！");
+    if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
+    video.src = '';
+
+    if (url.endsWith('.m3u8') || url.includes('m3u8')) {
+        if (Hls.isSupported()) {
+            hlsInstance = new Hls({ enableWorker: true });
+            hlsInstance.loadSource(url);
+            hlsInstance.attachMedia(video);
+            hlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+                document.getElementById('statusInfo').innerText = `网络串流硬解成功`;
+                video.play().catch(()=>{});
+            });
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = url;
+            document.getElementById('statusInfo').innerText = `原生串流载入`;
+        }
+    } else {
+        video.src = url;
+        document.getElementById('statusInfo').innerText = `网络直链载入`;
+        video.play().catch(()=>{});
+    }
+}
+
+window.addEventListener('load', async () => {
+    const lastUrl = await loadData('lastUrl');
+    const lastOffset = await loadData('offset');
+    const lastSrt = await loadData('lastSrt');
+    if (lastOffset !== undefined) adjustSubtitleOffset(lastOffset);
+    if (lastUrl) document.getElementById('videoUrlInput').value = lastUrl;
+    if (lastSrt) parseSRT(lastSrt);
+});
+
+document.getElementById('videoFile').addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (hlsInstance) { hlsInstance.destroy(); hlsInstance = null; }
+    video.src = URL.createObjectURL(file);
+    document.getElementById('statusInfo').innerText = `本地电影: ${file.name}`;
+});
+
+// ==================== 🛠️ 功能四：高鲁棒性防崩字幕引擎 ====================
+document.getElementById('srtFile').addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function(evt) { parseSRT(evt.target.result); };
+    reader.readAsText(file, 'UTF-8');
+});
+
+function adjustSubtitleOffset(value) {
+    subtitleOffset += value;
+    saveData('offset', subtitleOffset);
+    const sign = subtitleOffset > 0 ? '+' : '';
+    document.getElementById('offsetDisplay').innerText = `${sign}${subtitleOffset.toFixed(1)}s`;
+    triggerTimeUpdateSync();
+}
+
+function changeFontSize(delta) {
+    const root = document.documentElement;
+    const currentSize = parseInt(getComputedStyle(root).getPropertyValue('--sub-font-size') || '18');
+    root.style.setProperty('--sub-font-size', (currentSize + delta) + 'px');
+}
+
+async function parseSRT(text) {
+    stream.innerHTML = '';
+    await saveData('lastSrt', text);
+    const blocks = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n\n');
+    subtitleData = [];
+
+    blocks.forEach(block => {
+        const lines = block.trim().split('\n');
+        if (lines.length >= 3 && lines[1].includes('-->')) {
+            const index = lines[0].trim();
+            const timePart = lines[1].split(' --> ');
+            const start = srtTimeToSeconds(timePart[0].trim());
+            const end = srtTimeToSeconds(timePart[1].trim());
+            
+            // 核心修复：直接合并所有文本行，不再做脆弱的行切割，根治格式不显示、崩塌的Bug
+            const rawText = lines.slice(2).join('<br>');
+
+            if (rawText) {
+                subtitleData.push({ index, start, end, rawText });
+            }
+        }
+    });
+
+    const fragment = document.createDocumentFragment();
+    subtitleData.forEach((sub, idx) => {
+        const row = document.createElement('div');
+        row.className = 'sub-row';
+        row.setAttribute('data-idx', idx);
+        
+        // 核心修复：只将纯英文字符串包装为独立查词节点，其余标点符号、汉字、换行完整保留
+        const tokenizedHTML = sub.rawText.split(/(\b[a-zA-Z']+\b)/g).map(part => {
+            if (/^[a-zA-Z']+$/.test(part)) {
+                // 点击单字精准无缝拦截，并呼叫欧路，不污染外部句子的点击换跳事件
+                return `<span class="word-item" onclick="window.callEudic('${part.replace(/'/g, "\\'")}'); event.stopPropagation();">${part}</span>`;
+            }
+            return part;
+        }).join('');
+
+        row.innerHTML = `
+            <div class="sub-meta">#${sub.index}</div>
+            <div class="sub-text-content">${tokenizedHTML}</div>
+        `;
+        
+        // 点击空白处：视频精准换跳画面
+        row.onclick = () => {
+            isUserClickSeeking = true;
+            if (clickSeekTimer) clearTimeout(clickSeekTimer);
+            video.currentTime = sub.start + subtitleOffset + 0.05; 
+            highlightActiveRow(idx, true);
+            clickSeekTimer = setTimeout(() => { isUserClickSeeking = false; }, 400);
+        };
+
+        fragment.appendChild(row);
+    });
+    stream.appendChild(fragment);
+    document.getElementById('statusInfo').innerText += ` | 字幕加载成功`;
+}
+
+function srtTimeToSeconds(srtTime) {
+    const parts = srtTime.replace(',', '.').split(':');
+    return parseFloat(parts[0]) * 3600 + parseFloat(parts[1]) * 60 + parseFloat(parts[2]);
+}
+
+function triggerTimeUpdateSync() {
+    if (subtitleData.length === 0) return;
+    const curTime = video.currentTime;
+    const idx = subtitleData.findIndex(sub => 
+        curTime >= (sub.start + subtitleOffset) && curTime <= (sub.end + subtitleOffset)
+    );
+    if (idx !== -1) {
+        highlightActiveRow(idx, false);
+    }
+}
+
+video.addEventListener('timeupdate', () => {
+    if (isUserClickSeeking) return;
+    triggerTimeUpdateSync();
+});
+
+function highlightActiveRow(idx, forceScroll) {
+    const activeRow = stream.querySelector(`.sub-row[data-idx="${idx}"]`);
+    if (!activeRow || activeRow.classList.contains('active-focus')) return;
+
+    stream.classList.add('has-focus');
+    stream.querySelectorAll('.sub-row.active-focus').forEach(r => r.classList.remove('active-focus'));
+    activeRow.classList.add('active-focus');
+
+    if (!isUserClickSeeking || forceScroll) {
+        activeRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+}
+</script>
+</body>
+</html>
